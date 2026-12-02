@@ -4,6 +4,9 @@ A typed .NET client for the [YouTrack REST API](https://www.jetbrains.com/help/y
 generated from the `specs/YouTrack_2026.3.json` OpenAPI document by a generator that ships in
 this repository.
 
+The source, releases and package metadata are on
+[GitHub](https://github.com/IvanMarkitan/YouTrack.DotNet).
+
 * **281 operations** across 18 resource groups — issues, articles, users, groups, agile boards,
   admin, and the rest of the 2026.3 surface.
 * **232 models** mirroring the spec's schemas, including its `allOf` inheritance chains and
@@ -48,7 +51,7 @@ var api = provider.GetRequiredService<IYouTrackApi>();
 | --- | --- |
 | [Getting started](Getting-Started) | Referencing the project, creating a client, first calls |
 | [Cookbook](Cookbook) | Task-level recipes: search, create, command, comment, upload, log work |
-| [Samples](https://ivanmarkitan.github.io/YouTrack.DotNet/Samples/) | The runnable console app: 61 scenarios across all 18 groups, with `--list` and `--read-only` |
+| [Samples](https://ivanmarkitan.github.io/YouTrack.DotNet/Samples/) | The runnable console app: 61 scenarios across all 18 groups, `--list`, `--read-only`, or a selection written in code |
 | [Authentication](Authentication) | Permanent tokens, `HttpClient` ownership, secret handling |
 | [Project layout](Project-Layout) | Which files are generated, which are hand-written |
 | [Client internals](Client-Internals) | URL building, JSON settings, discriminators, errors, lifetime |
