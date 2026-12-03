@@ -15,11 +15,11 @@ src/
     ├── YouTrackDiscriminator.cs       hand-written $type converter and serializer options
     ├── YouTrackServiceCollectionExtensions.cs   hand-written AddYouTrackApi registration
     └── Features/                      one vertical slice per resource group
-        ├── Shared/ApiSurface.g.cs     the partial ApiEndpoints and IYouTrackApi declarations
+        ├── Shared/ApiSurface.cs       the partial ApiEndpoints and IYouTrackApi declarations
         └── <Group>/                   18 slices, e.g. Issues/, Users/, Articles/
-            ├── <Group>Client.g.cs     the group's methods on partial YouTrackClient
-            ├── <Group>Endpoints.g.cs  the group's nested ApiEndpoints class
-            └── <Group>Api.g.cs        the group's members on partial IYouTrackApi
+            ├── <Group>Client.cs       the group's methods on partial YouTrackClient
+            ├── <Group>Endpoints.cs    the group's nested ApiEndpoints class
+            └── <Group>Api.cs          the group's members on partial IYouTrackApi
 samples/YouTrack.DotNet.Sample/
 ├── YouTrack.DotNet.Sample.csproj  package reference by default; UseProjectReference builds against src/
 ├── Program.cs                      entry point; with no arguments it runs the selection written there
@@ -27,7 +27,8 @@ samples/YouTrack.DotNet.Sample/
 └── Scenarios/                      61 use cases in 18 folders, plus ISampleScenario and ScenarioBase
 tests/YouTrack.DotNet.Tests/        offline xUnit suite for the client
 tests/YouTrack.DotNet.Sample.Tests/ the sample scenarios replayed against canned JSON
-tools/YouTrack.DotNet.Generator/    the generator (net10.0 console app, no NuGet)
+tools/OpenApiDotNetCodeGen/       the generator library: reader, lint, plans, emitters and schemas
+tools/OpenApiDotNetCodeGen.Cli/   the generator CLI: arguments, output and exit codes
 tools/generate_wiki.py              rebuilds the reference pages under docs/wiki/
 docs/wiki/                          this documentation
 .github/                            CI workflow, issue and pull-request templates, contribution docs
@@ -44,11 +45,11 @@ the shared kernel — the hand-written HTTP plumbing and the shared model contra
 
 | Path | Owner | Notes |
 | --- | --- | --- |
-| `src/YouTrack.DotNet.Contracts/Models/<Domain>/*.g.cs` | generator | one folder per domain; deleted and rewritten on every run |
-| `src/YouTrack.DotNet/Features/Shared/ApiSurface.g.cs` | generator | the partial `ApiEndpoints` and `IYouTrackApi` declarations every slice extends |
-| `src/YouTrack.DotNet/Features/<Group>/<Group>Client.g.cs` | generator | the slice's methods on `partial YouTrackClient` |
-| `src/YouTrack.DotNet/Features/<Group>/<Group>Endpoints.g.cs` | generator | the slice's nested `ApiEndpoints` class |
-| `src/YouTrack.DotNet/Features/<Group>/<Group>Api.g.cs` | generator | the slice's members on `partial IYouTrackApi` |
+| `src/YouTrack.DotNet.Contracts/Models/<Domain>/*.cs` | generator | one folder per domain; deleted and rewritten on every run |
+| `src/YouTrack.DotNet/Features/Shared/ApiSurface.cs` | generator | the partial `ApiEndpoints` and `IYouTrackApi` declarations every slice extends |
+| `src/YouTrack.DotNet/Features/<Group>/<Group>Client.cs` | generator | the slice's methods on `partial YouTrackClient` |
+| `src/YouTrack.DotNet/Features/<Group>/<Group>Endpoints.cs` | generator | the slice's nested `ApiEndpoints` class |
+| `src/YouTrack.DotNet/Features/<Group>/<Group>Api.cs` | generator | the slice's members on `partial IYouTrackApi` |
 | `src/YouTrack.DotNet.Contracts/YouTrackDiscriminatorAttribute.cs` | hand | the `$type` attribute the models carry |
 | `src/YouTrack.DotNet/YouTrackClient.cs` | hand | base URL, bearer header, URI and query building, JSON, error mapping |
 | `src/YouTrack.DotNet/YouTrackApiException.cs` | hand | status code, request URI, raw body |
@@ -57,40 +58,56 @@ the shared kernel — the hand-written HTTP plumbing and the shared model contra
 | `src/YouTrack.DotNet.Contracts/YouTrack.DotNet.Contracts.csproj` | hand | target framework, nullable, implicit usings |
 | `src/YouTrack.DotNet/YouTrack.DotNet.csproj` | hand | Contracts reference, `Microsoft.Extensions.Http` |
 
-Never edit a `.g.cs` file: the next generation deletes it. If the output is wrong, fix the
+Never edit a generated `.cs` file: the next generation deletes it. If the output is wrong, fix the
 generator (see [Regenerating](Regenerating)).
 
 ## What is in the client's hand-written half
 
 * `DefaultBaseUrl` — the installation the spec was exported from.
 * Two constructors — one owns its `HttpClient`, one wraps yours.
-* `BuildUri(relativePath, query)` — appends `?key=value` pairs and percent-encodes both sides with
-  `Uri.EscapeDataString`, which is why `$skip` survives as `%24skip` and `$type,id` as
-  `%24type%2Cid`.
+* `BuildUri(relativePath, query, rawQuery)` — appends `?key=value` pairs and percent-encodes both
+  sides with `Uri.EscapeDataString`, which is why `$skip` survives as `%24skip` and `$type,id` as
+  `%24type%2Cid`; a 3.2 `querystring` value is passed through `rawQuery`.
 * `BuildPath(template, values)` — fills the `{name}` placeholders of an `ApiEndpoints` template
   with already-escaped values, in placeholder order.
-* `JsonBody<T>` — serializes with the shared options and `application/json`.
+* `JsonBody<T>` — serializes with the shared options and `application/json`; `FormBody<T>` writes
+  `application/x-www-form-urlencoded` from the object's properties.
+* `FormQueryString` and `JsonQueryString` — build the raw query for a 3.2 `querystring` parameter.
 * `SendAsync<T>` — sends, reads the payload, maps a non-success status to
   `YouTrackApiException`, and deserializes with the shared options. A whitespace-only payload
-  yields `default` instead of a JSON error.
+  yields `default` instead of a JSON error. `SendTextAsync` and `SendBytesAsync` serve text and
+  binary responses.
 * `Dispose` — disposes the `HttpClient` only when the client created it.
 
 ## The generator
 
-`tools/YouTrack.DotNet.Generator` is a plain console app with these files:
+`tools/` holds the generator as two projects. `OpenApiDotNetCodeGen.Cli` is the command line: it
+parses `generate`, `validate` and `refresh`, prints the findings and chooses the exit code.
+`OpenApiDotNetCodeGen` is the library it calls, exposing `CodeGenerator.Generate`,
+`CodeGenerator.Validate` and `RefreshService.RefreshAsync` over these stages:
 
-| File | Responsibility |
+| Library folder | Responsibility |
 | --- | --- |
-| `Program.cs` | validates `<spec> <sdk-directory> [contracts-directory]`, clears `src/YouTrack.DotNet.Contracts/Models` and `src/YouTrack.DotNet/Features` (plus a legacy `Generated` folder), reports counts |
-| `Spec.cs` | loads the document with `JsonDocument`, flattens paths and operations, keeps bodies, responses and discriminator maps |
-| `ModelEmitter.cs` | emits one class per schema into `Models/<Domain>/`: type mapping, `allOf` inheritance, discriminator attributes, property de-duplication |
-| `ModelDomains.cs` | ordered name map from a schema to its model domain folder, with `Shared` for anything no rule recognizes |
-| `OperationPlan.cs` | shared signature plan plus the global method-name assignment used by the client and interface emitters |
-| `ApiSurfaceEmitter.cs` | emits `Features/Shared/ApiSurface.g.cs`, the documented partial-type declarations the slices extend |
-| `ClientEmitter.cs` | emits one slice: the group's methods on partial `YouTrackClient`, with parameter de-duplication and request/response shapes |
-| `ApiEndpointsEmitter.cs` | emits one slice: the group's nested `ApiEndpoints` class with its route constants |
-| `InterfaceEmitter.cs` | emits one slice: the group's members on partial `IYouTrackApi`, from the same operation plans as the client |
-| `CodeWriter.cs`, `Naming.cs` | indentation and identifier/XML/literal helpers |
+| `Documents/` | `SpecDocument` reads JSON or YAML, resolving YAML 1.2 core scalars, BOMs and duplicate keys; `SpecDocumentWriter` renders a document; `SpecSchemaValidator` evaluates the embedded official schema for the document's 3.0, 3.1 or 3.2 dialect; `JsonPointers` resolves local references |
+| `Spec/` | the in-memory model: `Spec`, `SchemaInfo`, `PropertyInfo`, `ParameterInfo`, `BodyInfo`, `ResponseInfo` and `OperationInfo`, one type per file; `SpecLoader` flattens paths, all methods and parameter locations and selects bodies, responses and discriminator maps; `MediaTypes` classifies and ranks JSON, `+json`, wildcard, form, multipart, text and binary representations |
+| `Authoring/` | `SpecLint` checks a document, `LintReport` collects its findings, and `SpecPatcher` applies the in-memory repairs before modelling |
+| `Planning/` | `OperationPlan` turns one operation into the shared signature plan both the client and interface emitters use |
+| `Naming/` | `Naming` holds identifier, XML and literal helpers; `EndpointNaming` names routes; `OperationNaming` assigns the global method names; `ModelDomains` maps a schema to its model domain folder, with `Shared` for anything no rule recognizes |
+| `Emitting/` | `CodeWriter` handles indentation; `ModelEmitter` emits one class per schema into `Models/<Domain>/` with `allOf` inheritance and discriminator attributes; `ApiSurfaceEmitter` emits `Features/Shared/ApiSurface.cs`; `ClientEmitter`, `ApiEndpointsEmitter` and `InterfaceEmitter` each emit one slice |
+| `Generation/` | the `CodeGenerator` facade, its options and result, and the staging swap that makes a failed run leave the previous tree intact; `CodeGenSettings` carries the namespace, class and attribute names into the emitters |
+| `Refresh/` | `RefreshService` downloads an export, lints and patches it, and writes `specs/<platform>_<version>.json` atomically |
+| `Schemas/` | the vendored official OpenAPI JSON Schemas, refreshed by `tools/vendor_openapi_schemas.py` |
+
+The CLI project adds only `Program.cs`, `GenerateArguments.cs`, `CliOutput.cs`, `Usage.cs` and
+`RefreshCommand.cs`. The library never writes to the console, so a test can assert on findings and
+counts instead of captured output.
+
+The defaults reproduce the YouTrack.DotNet SDK. `GenerationOptions` overrides `Namespace`,
+`ContractsNamespace`, `ClientClassName`, `ApiInterfaceName`, `DiscriminatorAttributeName`,
+`ServiceName`, `FallbackBaseUrl`, `FallbackModelDomain`, `FileSuffix` and `ModelDomainSelector`; the
+CLI exposes all but the last two as `--namespace`, `--contracts-namespace`, `--client`, `--interface`,
+`--discriminator`, `--service`, `--base-url` and `--file-suffix`. `FileSuffix` defaults to empty, so
+files keep plain `.cs` names; `.g.cs` marks them as generated and any other extension replaces `.cs`.
 
 Output is deterministic: the same spec produces byte-identical files, so `git diff` after a
 regeneration is empty unless the spec or the generator changed.
@@ -98,9 +115,10 @@ regeneration is empty unless the spec or the generator changed.
 ## One solution
 
 `YouTrack.DotNet.slnx` at the repository root is the only build entry point. It lists the contracts
-and client projects under `src/`, the `samples/YouTrack.DotNet.Sample/` sample and the tests under
-`tests/`. Use it for `dotnet build` and `dotnet test`; the CI workflow in
-`.github/workflows/ci.yml` runs the same commands plus `python tools/generate_wiki.py --check`.
+and client projects under `src/`, the generator CLI and library under `tools/`, the
+`samples/YouTrack.DotNet.Sample/` sample and the tests under `tests/`. Use it for `dotnet build` and
+`dotnet test`; the CI workflow in `.github/workflows/ci.yml` runs the same commands plus
+`python tools/generate_wiki.py --check`.
 
 `samples/YouTrack.DotNet.Sample/` is the only runnable sample; the Kiota demos that used to live
 under `samples/` were deleted with the client. Inside it, `Cli/` holds the command line — options,

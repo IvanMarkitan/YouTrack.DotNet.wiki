@@ -1,7 +1,7 @@
 # Regenerating
 
 `src/YouTrack.DotNet.Contracts/Models/` and `src/YouTrack.DotNet/Features/` are produced from
-`specs/YouTrack_2026.3.json` by `tools/YouTrack.DotNet.Generator`. Regenerate after the spec
+`specs/YouTrack_2026.3.json` by `tools/OpenApiDotNetCodeGen.Cli`. Regenerate after the spec
 changes, not after a failed build.
 
 ## Refreshing the spec
@@ -11,7 +11,7 @@ changes, not after a failed build.
 result to `specs/<platform>_<version>.json`:
 
 ```
-dotnet run --project tools/YouTrack.DotNet.Generator -- refresh --url https://youtrack.example.com/api/openapi.json
+dotnet run --project tools/OpenApiDotNetCodeGen.Cli -- refresh --url https://youtrack.example.com/api/openapi.json
 ```
 
 - The URL falls back to the `YOUTRACK_URL` variable; `--specs <directory>` overrides the `specs`
@@ -31,15 +31,41 @@ dotnet run --project tools/YouTrack.DotNet.Generator -- refresh --url https://yo
 From the repository root:
 
 ```
-dotnet run --project tools/YouTrack.DotNet.Generator -- specs/YouTrack_2026.3.json src/YouTrack.DotNet src/YouTrack.DotNet.Contracts
+dotnet run --project tools/OpenApiDotNetCodeGen.Cli -- specs/YouTrack_2026.3.json src/YouTrack.DotNet src/YouTrack.DotNet.Contracts
 ```
 
-Arguments are `<openapi.json> <sdk-directory> [contracts-directory]`. The contracts directory
-defaults to a `YouTrack.DotNet.Contracts` sibling of the SDK directory. The document may be OpenAPI
-3.0 or 3.1: the loader reads 3.1 `type` arrays such as `["string", "null"]` as nullable properties,
-accepts `$ref` beside other schema keywords, and follows `$ref`s to `components/parameters`,
-`requestBodies` and `responses`. Array query parameters are sent one entry per value
-(`?tag=a&tag=b`). The run prints what it read and wrote:
+Arguments are `<openapi.json|yaml> [sdk-directory] [contracts-directory]`. Omit the SDK directory and
+the run writes `<repository root>/src/<repository folder name>` with its contracts project beside it
+as `<repository folder name>.Contracts`; the repository root is the nearest ancestor of the working
+directory that holds a `.git` entry, and a run outside any repository refuses with exit 2. In this
+repository the root folder is still named `YouTrackApi`, so a bare run scaffolds `src/YouTrackApi`
+rather than the checked-in `src/YouTrack.DotNet`; the project and package names follow the folder
+while the namespace, client and other names keep their defaults. Passing both paths, as above, is
+how the checked-in pair is targeted. Run from outside the folders being replaced: Windows refuses to
+swap a directory that is the working directory, and the run then fails with
+`could not be generated: The process cannot access the file because it is being used by another process.`
+
+With an SDK path, the contracts directory defaults to a sibling folder named after the contracts
+namespace, which defaults to `YouTrack.DotNet.Contracts`. The document may be OpenAPI
+3.0.x, 3.1.x or 3.2.x and JSON or YAML. The loader reads 3.1 `type` arrays such as
+`["string", "null"]` as nullable properties, accepts `$ref` beside other schema keywords, and
+follows `$ref`s to `components/parameters`, `requestBodies`, `responses` and `pathItems`.
+
+The 3.2 constructs that change generated code are read too:
+
+- all fixed methods plus `query` and the `additionalOperations` map, sent as written (`COPY`);
+- path, query, header, cookie and `querystring` parameters, including `content`-defined parameters
+  and `style`/`explode` for query arrays (`form`, `spaceDelimited`, `pipeDelimited`);
+- response ranges (`2XX`) and `default`, with exact 2xx codes preferred;
+- media type selection, preferring `application/json`, then a `+json` suffix, a wildcard, form data,
+  multipart, text and binary. JSON, form, text, binary and multipart bodies are written; text and
+  binary responses return `string` and `byte[]`;
+- server variables and an absolute `$self`, used to resolve a relative `servers[0].url`.
+
+YAML is read with the YAML 1.2 core schema, so quote string scalars that look like numbers
+(`version: "1.0"`); merge keys (`<<`) are not part of 1.2 and are not expanded. Array query
+parameters without `explode: false` are sent one entry per value (`?tag=a&tag=b`). The run prints
+what it read and wrote:
 
 ```
 spec:       F:\...\specs\YouTrack_2026.3.json
@@ -51,19 +77,93 @@ models:     232
 operations: 281
 ```
 
+## Conformance check
+
+Two commands use the official OpenAPI JSON Schema, vendored under
+`tools/OpenApiDotNetCodeGen/Schemas/` from spec.openapis.org:
+
+```
+dotnet run --project tools/OpenApiDotNetCodeGen.Cli -- validate specs/YouTrack_2026.3.json
+dotnet run --project tools/OpenApiDotNetCodeGen.Cli -- specs/YouTrack_2026.3.json src/YouTrack.DotNet src/YouTrack.DotNet.Contracts --validate
+```
+
+`validate` writes nothing and exits 0 when the document conforms, 2 otherwise, printing one line per
+failing location such as `#/paths/~1documents: required …`. `--validate` runs the same check before
+linting and aborts generation on a finding. The schema is chosen from the document's `openapi`
+version: 3.0, 3.1 or 3.2. `tools/vendor_openapi_schemas.py` downloads the three schemas; it converts
+the draft-04 3.0 schema to 2020-12 so one validator reads all three.
+
+The check is opt-in because some real-world documents break a MUST while still generating useful
+code. Lint remains the default gate, and it now accepts 3.2 and the five parameter locations.
+
+## Naming another API
+
+The defaults emit the YouTrack.DotNet SDK, but every product-specific name is an option, so another
+OpenAPI document can produce a differently named client without editing the emitter:
+
+```
+dotnet run --project tools/OpenApiDotNetCodeGen.Cli -- api.json out/Acme.Api out/Acme.Api.Models --namespace Acme.Api --contracts-namespace Acme.Api.Models --client AcmeClient --interface IAcmeApi --discriminator AcmeDiscriminator --service Acme
+```
+
+`--base-url` sets the fallback when the document has no absolute server. `--file-suffix` sets what is
+appended to every file stem: empty (the default) keeps `<stem>.cs`, `.g.cs` marks a file as generated,
+and any other extension replaces `.cs`. `tools/generate_wiki.py` scans `*.cs`, so any other extension
+hides the files from it. The library exposes the same values on
+`GenerationOptions`, plus `ModelDomainSelector` and `FallbackModelDomain` for callers that want a
+different model-folder policy. An omitted `--contracts-namespace` derives
+`<namespace>.Contracts`, and the contracts directory defaults to a sibling folder of that name.
+Generated files carry only `Generated by OpenApiDotNetCodeGen`, so the tool can be renamed without
+rewriting them.
+
+## Scaffolding a new project pair
+
+`generate` writes sources only. `--scaffold` also writes the files a fresh pair needs, and only the
+ones that are missing: both `csproj` files with their package block, `<Client>.cs`,
+`<Service>ApiException.cs`, `<Service>Discriminator.cs`, `<Service>ServiceCollectionExtensions.cs`
+and the contracts `<Discriminator>Attribute.cs` — seven files in all.
+
+```
+dotnet run --project tools/OpenApiDotNetCodeGen.Cli -- api.json out/Acme.Api out/Acme.Api.Models --namespace Acme.Api --contracts-namespace Acme.Api.Models --client AcmeClient --interface IAcmeApi --discriminator AcmeDiscriminator --service Acme --package-tags acme --scaffold
+```
+
+The run ends with `scaffold:   wrote 7 file(s), kept 0`; an identical second run prints
+`wrote 0 file(s), kept 7` and leaves the files alone, so hand edits and a later version bump
+survive. Every package property is written, and every value the author does not supply is a
+placeholder, so a scaffolded pair has the same shape as the checked-in one without claiming a
+version, author or product it was not given: `Version` is `0.0.0`, `Authors` is `TODO: author`, the
+copyright line names `TODO: copyright holder`, each description is
+`TODO: describe the <project name> package.`, the tags are `TODO: package tags`, the license is
+`TODO: license`, the project and repository URLs are `TODO: project URL` with `RepositoryType` `git`,
+and the packed readme and icon are `README.md` and `icon-128.png` beside the csproj. The pair still
+builds, but `dotnet pack` stops at `NU5032` for the placeholder license and `NU5019` for the readme
+and icon files it cannot find, so a packaged release waits until the author fills those in. The
+`--package-*` options fill them in; supplied tags gain `rest;api;httpclient` or `contracts;models`,
+and an empty value leaves its property out entirely.
+
+Passing the values `src/` carries makes the scaffolded pair byte for byte the checked-in one; the
+runtime files need no option and come out identical either way:
+
+```
+dotnet run --project tools/OpenApiDotNetCodeGen.Cli -- specs/YouTrack_2026.3.json src/YouTrack.DotNet src/YouTrack.DotNet.Contracts --scaffold --package-version 0.1.6 --package-author IvanMarkitan --package-copyright-holder "Ivan Markitan" --package-url https://github.com/IvanMarkitan/YouTrack.DotNet --package-tags "youtrack;jetbrains" --package-license MIT --package-readme "..\..\docs\package-readme.md" --package-icon "..\..\docs\wiki\assets\icon-128.png" --package-description "Typed .NET client for the YouTrack REST API, generated from the YouTrack 2026.3 OpenAPI document." --package-contracts-description "Request and response models for the YouTrack.DotNet client, generated from the YouTrack 2026.3 OpenAPI document."
+```
+
+The scaffold step runs after the tree swap, so a run that fails to generate writes nothing.
+
 ## What a run does and does not touch
 
 1. Emits into `Models.tmp/` and `Features.tmp/` beside the targets: one model file per schema in its
    domain folder under `Models/`, and one vertical slice folder per resource group in Features. Each
-   slice holds `<Group>Client.g.cs`, `<Group>Endpoints.g.cs` and `<Group>Api.g.cs`;
-   `Features/Shared/ApiSurface.g.cs` declares the partial types they extend.
+   slice holds `<Group>Client.cs`, `<Group>Endpoints.cs` and `<Group>Api.cs`;
+   `Features/Shared/ApiSurface.cs` declares the partial types they extend. Files carry no marker
+   unless `--file-suffix` gives one.
 2. Swaps the staging folders in only after every emitter succeeded, replacing `Models/` and
    `Features/`, and removes the leftover `Generated/`. A failure before the swap leaves the previous
    tree untouched and deletes the staging folders.
 
 It leaves alone: `YouTrackClient.cs`, `YouTrackApiException.cs`, `YouTrackDiscriminator.cs`,
 `YouTrackServiceCollectionExtensions.cs`, `YouTrackDiscriminatorAttribute.cs`, both `csproj` files,
-the solution, the tests and this wiki. Anything you add to a `.g.cs` file is lost.
+the solution, the tests and this wiki. Anything you add to a generated file is lost. With
+`--scaffold` those seven files are written instead of left alone, and only where none exist.
 
 ## Verify
 
@@ -82,16 +182,21 @@ Before generating, the document is linted and the shapes that can be repaired wi
 repaired in memory:
 
 - **Errors** stop the run with exit code 2 and nothing is written: a missing `openapi` version or one
-  that is not 3.0.x/3.1.x (Swagger 2.0 included), a `$ref` that does not resolve, two schemas that
-  would share one C# type, a boolean schema, and a `parameters`, `responses`, `requestBody`, `content`,
-  media-type or `servers` value that is not the object or array it must be. A shape the loader still
-  trips over is reported as `error: <spec>: could not be generated: …` with the same exit code instead
-  of a stack trace.
+  that is not 3.0.x/3.1.x/3.2.x (Swagger 2.0 included), a `$ref` that does not resolve, two schemas
+  that would share one C# type, a boolean schema in a 3.0 document, a parameter with both `content` and
+  `schema`, a `querystring` parameter without `content`, a query and a `querystring` parameter on one
+  operation, a duplicate `name`/`in` pair, and a `parameters`,
+  `responses`, `requestBody`, `content`, media-type or `servers` value that is not the object or array
+  it must be. A shape the loader still trips over is reported as
+  `error: <spec>: could not be generated: …` with the same exit code instead of a stack trace.
 - **Warnings** are printed and generation continues: `oneOf`/`anyOf` or a type union mapping to
-  `JsonElement`, `header`/`cookie` parameters being ignored, a `$ref` that does not name a component
-  schema (an external file or a parameter) being emitted as `JsonElement`, and a document without
-  `info`, `paths`, `components.schemas` or an absolute `servers[0].url`. The checked-in export reports
-  none.
+  `JsonElement`, a parameter with neither `schema` nor `content`, callbacks and webhooks not becoming
+  client operations, path- or operation-level `servers` being replaced by the root server, a
+  `deepObject` parameter, a header parameter named `Accept`, `Content-Type` or `Authorization` being
+  ignored by the transport,
+  a `$ref` that does not name a component schema (an external file or a parameter) being emitted as
+  `JsonElement`, and a document without `info`, `paths`, `components.schemas` or an absolute
+  `servers[0].url`. The checked-in export reports none.
 - **Fixes** are reported as `fixed:` lines: a 3.1 document using `nullable` gets `type: [x, "null"]`,
   and the discriminator, `$ref`-sibling and credential repairs that `refresh` applies are applied here
   too. Generation repairs in memory only; `refresh` writes them, because it owns the file it creates.
@@ -129,7 +234,11 @@ The generator, not the generated files, is the place to change behaviour:
 | Shared partial declarations | `ApiSurfaceEmitter` |
 | Wrong `$type` map | `ModelEmitter.DerivedTypes` |
 | A lint error, warning or repair | `SpecLint` |
+| A media type classified or ranked wrongly | `MediaTypes` |
+| A YAML scalar read as the wrong JSON type | `SpecDocument` |
+| A conformance finding or schema selection | `SpecSchemaValidator` |
 | Request/response plumbing | `YouTrackClient.cs` (hand-written) |
+| Scaffolded csproj and runtime | `Generation/ProjectScaffolder.cs` |
 
 After editing the generator, rerun it and commit both the changed generator and the regenerated
 tree together.
@@ -140,7 +249,7 @@ The version belongs in the spec filename and the package version, never in an id
 to `specs/YouTrack_2027.1.json`, point the generator at it and regenerate the same projects:
 
 ```
-dotnet run --project tools/YouTrack.DotNet.Generator -- specs/YouTrack_2027.1.json src/YouTrack.DotNet src/YouTrack.DotNet.Contracts
+dotnet run --project tools/OpenApiDotNetCodeGen.Cli -- specs/YouTrack_2027.1.json src/YouTrack.DotNet src/YouTrack.DotNet.Contracts
 ```
 
 The project, assembly and namespace stay `YouTrack.DotNet`, so consumers keep the same `using`
@@ -155,5 +264,5 @@ The seven Kiota scripts remain in `tools/` (`sync_client.py`, `patch_openapi.py`
 `strip_conditional_compilation.py`, `apply_hiding_modifiers.py`). They were written for the
 `YouTrack_2026.3/` Kiota client, which has been removed, so they no longer run end-to-end; they
 are kept for reference and for a future Kiota tree. None of their steps apply to `src/YouTrack.DotNet/`
-or `src/YouTrack.DotNet.Contracts/`; the active generator is `tools/YouTrack.DotNet.Generator`, and its
+or `src/YouTrack.DotNet.Contracts/`; the active generator is `tools/OpenApiDotNetCodeGen.Cli`, and its
 `refresh` mode applies the three patch fixes itself in `SpecPatcher`.
